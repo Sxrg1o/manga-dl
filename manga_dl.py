@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, parse_qs
 
 import requests
 from PIL import Image, ImageDraw
@@ -119,11 +119,12 @@ class NovelCool(Fuente):
     }
     headers = {
         "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (X11; Linux x86_64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
         ),
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "es-419,es;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
     }
 
     def __init__(self, hilos: int = 8) -> None:
@@ -135,6 +136,37 @@ class NovelCool(Fuente):
             from bs4 import BeautifulSoup
         except ImportError:
             raise SystemExit("NovelCool necesita beautifulsoup4: pipx inject manga-dl beautifulsoup4")
+
+    def _resolver_rds(self, url_rds: str, origen: str) -> str | None:
+        r = self.s.get(
+            url_rds,
+            headers={
+                "Referer": f"{origen.rstrip('/')}/",
+                "Sec-Fetch-Dest": "document",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "cross-site",
+                "Sec-Fetch-User": "?1",
+            },
+            timeout=30,
+        )
+        if not r.ok:
+            return None
+
+        m = re.search(
+            r"""(?:document|window)?\.?location(?:\.href)?\s*=\s*['"](https?://[^'"]+)['"]""",
+            r.text,
+        )
+        if not m:
+            return None
+
+        destino = m.group(1)
+        p = urlparse(destino)
+        qs = parse_qs(p.query)
+        tipo = qs.get("type", [None])[0]
+        cid = qs.get("cid", [None])[0]
+        if tipo and cid:
+            return f"{p.scheme}://{p.netloc}/c/{tipo}/{cid}/"
+        return destino
 
     def _asegurar_cookies(self) -> None:
         if self._sesion_iniciada:
@@ -227,6 +259,7 @@ class NovelCool(Fuente):
                 return m
 
         url = self._url_obra(ident)
+        origen = self._base_url
         _, soup = self._html(url)
 
         info = soup.select_one(".bk-intro") or soup.select_one(".bookinfo-module")
@@ -241,25 +274,18 @@ class NovelCool(Fuente):
 
         primer_a = items[-1].select_one("a[href]")
         if primer_a:
-            url_rds = urljoin(f"{self._base_url}/", primer_a["href"])
-            url_lector, soup_lector = self._html(url_rds, referer=url)
-
-            if "google." not in url_lector and not soup_lector.find("select", {"onchange": "location.href=this.value;"}):
-                m_js = re.search(
-                    r"""(?:location\.href|window\.location(?:\.replace)?)\s*(?:=|\()\s*['"](https?://[^'"]+)['"]""",
-                    str(soup_lector),
-                )
-                if m_js:
-                    url_lector, soup_lector = self._html(m_js.group(1), referer=url_rds)
-
-            m_lector = self._extraer_desde_lector(url_lector, soup_lector, mid, titulo)
-            if m_lector and m_lector.capitulos:
-                m_lector.capitulos.sort(key=lambda c: c.numero)
-                return m_lector
+            url_rds = urljoin(f"{origen}/", primer_a["href"])
+            url_lector = self._resolver_rds(url_rds, origen)
+            if url_lector:
+                url_final, soup_lector = self._html(url_lector, referer=f"{origen}/")
+                m_lector = self._extraer_desde_lector(url_final, soup_lector, mid, titulo)
+                if m_lector and m_lector.capitulos:
+                    m_lector.capitulos.sort(key=lambda c: c.numero)
+                    return m_lector
 
         raise SystemExit(
-            f"El redirector de NovelCool bloqueó el salto automático para '{titulo}'. "
-            "Abre un capítulo en tu navegador y pasa esa URL directamente."
+            f"No se pudo resolver el lector para '{titulo}'. "
+            "Abre un capítulo en tu navegador y pasa la URL /c/<tipo>/<cid>/."
         )
 
     def paginas(self, cap: Capitulo) -> list[str]:
