@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manga-dl"
+version = "1.0.0"
+description = "Descarga mangas por volumen en CBZ desde varias fuentes"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["requests", "Pillow", "questionary>=2", "rich>=13"]
+
+[project.scripts]
+manga-dl = "manga_dl:main"
+
+[tool.setuptools]
+py-modules = ["manga_dl", "interactivo"]

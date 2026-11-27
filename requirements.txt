@@ -1,0 +1,4 @@
+requests
+Pillow
+questionary>=2
+rich>=13
