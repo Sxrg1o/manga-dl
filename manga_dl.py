@@ -5,6 +5,8 @@ manga_dl.py — Descarga mangas desde varias fuentes y los empaqueta en CBZ por 
 Fuentes:
   mangadex  API oficial (api.mangadex.org). Búsqueda por nombre + volúmenes reales.
   inmanga   inmanga.com (español). Búsqueda por nombre; sin volúmenes (usa --fin-volumenes).
+  novelcool es.novelcool.com (HTML). Búsqueda por nombre; ID de la obra o URL /novel/...html.
+            Sin volúmenes (usa --fin-volumenes).
   lxd       CDN s2.cdnlxd.xyz (el del script original). Solo por ID numérico;
             los volúmenes se definen a mano con --fin-volumenes.
   zonatmo   EXPERIMENTAL. API REST pública de WordPress de zonatmo.net
@@ -36,6 +38,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 import requests
 from PIL import Image, ImageDraw
@@ -100,6 +103,197 @@ class Fuente:
                 return r.content
             if r.status_code in (404, 403):
                 return None
+            time.sleep(2 * (intento + 1))
+        return None
+
+class NovelCool(Fuente):
+    nombre = "novelcool"
+    descripcion = "NovelCool (es). Búsqueda por nombre; ID de la obra o URL."
+    URLS = {
+        "en": "https://www.novelcool.com",
+        "es": "https://es.novelcool.com",
+        "br": "https://br.novelcool.com",
+        "it": "https://it.novelcool.com",
+        "ru": "https://ru.novelcool.com",
+        "de": "https://de.novelcool.com",
+    }
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+    }
+
+    def __init__(self, hilos: int = 8) -> None:
+        super().__init__(hilos)
+        self._base_url = self.URLS["es"]
+        self._sesion_iniciada = False
+        global BeautifulSoup
+        try:
+            from bs4 import BeautifulSoup
+        except ImportError:
+            raise SystemExit("NovelCool necesita beautifulsoup4: pipx inject manga-dl beautifulsoup4")
+
+    def _asegurar_cookies(self) -> None:
+        if self._sesion_iniciada:
+            return
+        try:
+            self.s.get(f"{self._base_url}/", timeout=20)
+        except requests.RequestException:
+            pass
+        self._sesion_iniciada = True
+
+    def _html(self, url: str, referer: str | None = None) -> tuple[str, "BeautifulSoup"]:
+        self._asegurar_cookies()
+        r = self.s.get(url, headers={"Referer": referer or f"{self._base_url}/"}, timeout=30)
+        if not r.ok:
+            raise SystemExit(f"NovelCool respondió {r.status_code} en {url}")
+        return r.url, BeautifulSoup(r.text, "html.parser")
+
+    @staticmethod
+    def _texto(nodo) -> str:
+        return nodo.get_text(" ", strip=True) if nodo else ""
+
+    @staticmethod
+    def _num_capitulo(texto: str, fallback: float) -> float:
+        m = re.search(r"(\d+(?:\.\d+)?)", texto)
+        return float(m.group(1)) if m else fallback
+
+    @staticmethod
+    def _id_obra(href: str) -> str:
+        return href.rstrip("/").split("/")[-1].removesuffix(".html")
+
+    def _url_obra(self, ident: str) -> str:
+        if ident.startswith("http"):
+            p = urlparse(ident)
+            self._base_url = f"{p.scheme}://{p.netloc}"
+            return ident
+        return f"{self._base_url}/novel/{ident.removesuffix('.html')}.html"
+
+    def buscar(self, consulta: str) -> list[tuple[str, str]]:
+        _, soup = self._html(f"{self._base_url}/search/?wd={requests.utils.quote(consulta)}")
+        resultados: list[tuple[str, str]] = []
+        for libro in soup.select(".book-list .book-item"):
+            enlace = (
+                libro.select_one(".book-info a[href*='/novel/']")
+                or libro.select_one(".book-pic a[href*='/novel/']")
+                or libro.select_one("a[href*='/novel/']")
+            )
+            nombre = self._texto(libro.select_one(".book-info .book-name")) or self._texto(libro.select_one(".book-name"))
+            if not enlace or not nombre:
+                continue
+            tipo = self._texto(libro.select_one(".book-type"))
+            fecha = self._texto(libro.select_one(".book-info .book-data-time"))
+            extra = " · ".join(x for x in (tipo, fecha) if x)
+            url_obra = urljoin(f"{self._base_url}/", enlace["href"])
+            resultados.append((url_obra, f"{nombre}  [{extra}]" if extra else nombre))
+        return resultados
+
+    def _extraer_desde_lector(self, url_lector: str, soup: "BeautifulSoup", fallback_id: str, fallback_titulo: str) -> Manga | None:
+        select = soup.find("select", {"onchange": "location.href=this.value;"})
+        if not select:
+            return None
+
+        p = urlparse(url_lector)
+        base_lector = f"{p.scheme}://{p.netloc}"
+        self._base_url = base_lector
+
+        h2 = soup.select_one(".mangaread-top .title h2")
+        titulo = self._texto(h2) or fallback_titulo
+        m_id = re.search(r'book_id\s*=\s*"(\d+)"', str(soup))
+        mid = m_id.group(1) if m_id else fallback_id
+
+        manga = Manga(mid, titulo)
+        opciones = select.find_all("option")
+        for idx, opt in enumerate(reversed(opciones), start=1):
+            val = opt.get("value")
+            if not val:
+                continue
+            url_cap = urljoin(f"{base_lector}/", val)
+            nombre_cap = self._texto(opt)
+            num = self._num_capitulo(nombre_cap, float(idx))
+            manga.capitulos.append(Capitulo(num, SIN_VOLUMEN, url_cap, nombre_cap))
+
+        return manga
+
+    def manga(self, ident: str, opts: argparse.Namespace) -> Manga:
+        if ident.startswith("http") and "/novel/" not in ident:
+            url_final, soup = self._html(ident)
+            m = self._extraer_desde_lector(url_final, soup, ident, ident)
+            if m and m.capitulos:
+                m.capitulos.sort(key=lambda c: c.numero)
+                return m
+
+        url = self._url_obra(ident)
+        _, soup = self._html(url)
+
+        info = soup.select_one(".bk-intro") or soup.select_one(".bookinfo-module")
+        if not info:
+            raise SystemExit(f"No se pudo leer la ficha de NovelCool en {url}")
+        titulo = self._texto(info.select_one(".bookinfo-title")) or self._id_obra(url)
+        mid = self._id_obra(url)
+
+        items = soup.select(".chapter-item-list .chp-item")
+        if not items:
+            raise SystemExit(f"'{titulo}' no tiene capítulos en NovelCool.")
+
+        primer_a = items[-1].select_one("a[href]")
+        if primer_a:
+            url_rds = urljoin(f"{self._base_url}/", primer_a["href"])
+            url_lector, soup_lector = self._html(url_rds, referer=url)
+
+            if "google." not in url_lector and not soup_lector.find("select", {"onchange": "location.href=this.value;"}):
+                m_js = re.search(
+                    r"""(?:location\.href|window\.location(?:\.replace)?)\s*(?:=|\()\s*['"](https?://[^'"]+)['"]""",
+                    str(soup_lector),
+                )
+                if m_js:
+                    url_lector, soup_lector = self._html(m_js.group(1), referer=url_rds)
+
+            m_lector = self._extraer_desde_lector(url_lector, soup_lector, mid, titulo)
+            if m_lector and m_lector.capitulos:
+                m_lector.capitulos.sort(key=lambda c: c.numero)
+                return m_lector
+
+        raise SystemExit(
+            f"El redirector de NovelCool bloqueó el salto automático para '{titulo}'. "
+            "Abre un capítulo en tu navegador y pasa esa URL directamente."
+        )
+
+    def paginas(self, cap: Capitulo) -> list[str]:
+        r = self.s.get(cap.ref, headers={"Referer": f"{self._base_url}/"}, timeout=30)
+        if not r.ok:
+            raise SystemExit(f"NovelCool respondió {r.status_code} en {cap.ref}")
+
+        match = re.search(r"all_imgs_url:\s*\[(.*?)\]", r.text, re.DOTALL)
+        if match:
+            urls = re.findall(r'"(https?://[^"]+\.(?:webp|jpg|jpeg|png)[^"]*)"', match.group(1))
+            if urls:
+                return list(dict.fromkeys(urls))
+
+        print(f"    ! no se encontró 'all_imgs_url' en {cap.ref}")
+        return []
+
+    def descargar_imagen(self, url: str) -> bytes | None:
+        headers = {"Referer": f"{self._base_url}/"}
+        for intento in range(3):
+            try:
+                r = self.s.get(url, headers=headers, timeout=30)
+            except requests.RequestException:
+                time.sleep(2 * (intento + 1))
+                continue
+            if r.status_code == 200 and r.headers.get("Content-Type", "").startswith("image/"):
+                return r.content
+            if r.status_code in (403, 404, 502, 503):
+                fallback = re.sub(r"es\d+\.", "es3.", url, flags=re.IGNORECASE)
+                if fallback != url:
+                    r_bak = self.s.get(fallback, headers=headers, timeout=30)
+                    if r_bak.status_code == 200 and r_bak.headers.get("Content-Type", "").startswith("image/"):
+                        return r_bak.content
+                if r.status_code in (403, 404):
+                    return None
             time.sleep(2 * (intento + 1))
         return None
 
@@ -317,7 +511,7 @@ class InManga(Fuente):
     _mid = ""
 
 
-FUENTES: dict[str, type[Fuente]] = {f.nombre: f for f in (MangaDex, InManga, Lxd, ZonaTMO)}
+FUENTES: dict[str, type[Fuente]] = {f.nombre: f for f in (MangaDex, InManga, NovelCool, Lxd, ZonaTMO)}
 
 
 # CBZ
@@ -455,9 +649,14 @@ def en_rango(valor: float, rango) -> bool:
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
+def puede_buscar(f: Fuente) -> bool:
+    """True si la fuente implementa su propio buscar()."""
+    return type(f).buscar is not Fuente.buscar
+
+
 def resolver_id(f: Fuente, texto: str) -> str:
     """Si 'texto' es un nombre (no un ID ni una URL) y la fuente busca, deja elegir de una lista."""
-    if not isinstance(f, (MangaDex, InManga)) or UUID_RE.search(texto) or texto.startswith("http"):
+    if not puede_buscar(f) or UUID_RE.search(texto) or texto.startswith("http"):
         return texto
     res = f.buscar(texto)
     if not res:

@@ -54,7 +54,7 @@ def elegir_fuente() -> md.Fuente:
 
 
 def elegir_manga(f: md.Fuente) -> str:
-    busca = isinstance(f, (md.MangaDex, md.InManga))
+    busca = md.puede_buscar(f)
     while True:
         texto = preguntar(questionary.text(
             "Nombre del manga (o ID / URL):" if busca else "ID o URL del manga:",

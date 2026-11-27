@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Descarga mangas por volumen en CBZ desde varias fuentes"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["requests", "Pillow", "questionary>=2", "rich>=13"]
+dependencies = ["requests", "Pillow", "questionary>=2", "rich>=13", "beautifulsoup4"]
 
 [project.scripts]
 manga-dl = "manga_dl:main"
