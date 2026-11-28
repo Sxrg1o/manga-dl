@@ -28,6 +28,7 @@ Sin instalar también funciona: `pip install -r requirements.txt` y luego `pytho
 | --- | --- | --- | --- | --- | --- |
 | `mangadex` | [MangaDex API](https://api.mangadex.org/docs/) (oficial) | Sí | UUID o URL `mangadex.org/title/...` | Sí, de la propia API | Probada |
 | `inmanga` | [inmanga.com](https://inmanga.com/) | Sí | UUID o URL `inmanga.com/ver/manga/...` | No: usar `--fin-volumenes` | Probada |
+| `novelcool` | [es.novelcool.com](https://es.novelcool.com/) | Sí | ID de la obra, URL de la ficha (`/novel/...`) o URL de un capítulo (`/c/...`) | No: usar `--fin-volumenes` | Funciona |
 | `lxd` | `s2.cdnlxd.xyz` (la de `crear_cbz.py`) | No | ID numérico, ej. `1390` | No: usar `--fin-volumenes` | Probada |
 | `zonatmo` | zonatmo.net (API WordPress `/wp-json/seventi-manga/v1`) | No | ID de post o URL del manga | Solo si la API los trae | Experimental, sin probar |
 
@@ -35,6 +36,7 @@ Notas por fuente:
 
 - **MangaDex**: por defecto pide traducciones `es-la` y, si no hay, `es`. Se cambia con `--idioma` (ej. `--idioma en`). La agrupación en volúmenes y la numeración dependen del grupo que tradujo, así que conviene revisar con `info` antes de descargar.
 - **InManga**: catálogo grande en español. Algunos capítulos antiguos vienen fusionados.
+- **NovelCool**: necesita `beautifulsoup4` (incluido en las dependencias). Los enlaces de la ficha pasan por páginas de redirección; la fuente las resuelve hasta el lector y saca de ahí la lista completa de capítulos. Si falla, pasa directamente la URL de un capítulo abierto en el navegador.
 - **lxd**: no hay índice.
 - **TMO** (zonatmo.net / zonatmo.org): la fuente está escrita a partir del esquema público de su API, pero no se ha probado; puede requerir ajustes. Las APIs no oficiales de GitHub ([TuMangaOnline-api](https://github.com/julioolivares90/TuMangaOnline-api), [TMOAPI](https://github.com/christ-gm/TMOAPI--Unofficial)) apuntan a dominios antiguos.
 
@@ -42,17 +44,18 @@ Notas por fuente:
 
 Para scripts o si se prefiere escribir el comando directamente. Forma general: `manga-dl <comando> <fuente> <manga> [opciones]`
 
-En `info` y `descargar`, `<manga>` puede ser el ID, la URL o **el nombre**. Con un nombre (solo `mangadex` e `inmanga`), se busca y te deja elegir de una lista numerada; si hay un único resultado, lo usa directamente:
+En `info` y `descargar`, `<manga>` puede ser el ID, la URL o **el nombre**. Con un nombre (`mangadex`, `inmanga` y `novelcool`), se busca y te deja elegir de una lista numerada; si hay un único resultado, lo usa directamente:
 
 ```bash
 manga-dl descargar inmanga "berserk" --fin-volumenes 3,7 --volumenes 1-2
 ```
 
-**buscar** devuelve el ID y el título de cada coincidencia (solo `mangadex` e `inmanga`):
+**buscar** devuelve el ID y el título de cada coincidencia (`mangadex`, `inmanga` y `novelcool`):
 
 ```bash
 manga-dl buscar inmanga "berserk"
 manga-dl buscar mangadex "dr stone"
+manga-dl buscar novelcool "umineko"
 ```
 
 **info** lista los volúmenes con su rango de capítulos, sin descargar nada. Acepta `--fin-volumenes` para ver cómo quedaría una agrupación manual:
@@ -70,6 +73,9 @@ manga-dl descargar mangadex cfc3d743-bd89-48e2-991f-63e680cc4edf --volumenes 1-3
 
 # InManga, agrupando a mano: vol. 1 = caps 1-3, vol. 2 = caps 4-7
 manga-dl descargar inmanga 5cc13fca-2e10-41e7-bbca-d70353d6a55a --fin-volumenes 3,7 --volumenes 1-2
+
+# NovelCool, agrupando cada volumen a mano
+manga-dl descargar novelcool "https://es.novelcool.com/novel/<obra>.html" --fin-volumenes 8,16,24
 
 # Fuente lxd, quitando la página de créditos del fansub
 manga-dl descargar lxd 1390 --fin-volumenes 8,16,24,31 --quitar-ultima
@@ -116,4 +122,5 @@ descargas/Berserk/
 - **Sin búsqueda en lxd ni zonatmo**: hay que conocer el ID o la URL.
 - **Volúmenes de MangaDex**: si el grupo traductor no los rellenó, los capítulos caen en "Sin volumen"; usa `--fin-volumenes`.
 - **Límites de MangaDex**: su servidor solo permite pedir unas 40 listas de páginas por minuto, así que el script deja al menos 1,5 s entre capítulos. Las imágenes en sí se bajan en paralelo.
-- **Los sitios cambian**: InManga, lxd y ZonaTMO no son APIs oficiales y pueden dejar de funcionar sin aviso.
+- **NovelCool depende de su HTML y de sus redirecciones**: si el sitio cambia la ficha, el lector o los enlaces intermedios, la fuente dejará de encontrar capítulos.
+- **Los sitios cambian**: InManga, NovelCool, lxd y ZonaTMO no son APIs oficiales y pueden dejar de funcionar sin aviso.
